@@ -1,0 +1,184 @@
+---
+title: "Homework 3"
+output: html_notebook
+---
+# load necessary library packages
+```{r}
+library(dplyr) # used for data manipulation
+library(readr) # used for reading and writing CSV files
+library(stringi) # used for text normalization
+```
+
+# read the raw CSV files into data frames
+```{r}
+df.life_expectancy_raw <- read_csv("Homework3/rawdata/Life expectancy at birth.csv", show_col_types = FALSE) # load life expectancy data
+df.infant_mortality_raw <- read_csv("Homework3/rawdata/Infant mortality rate.csv", show_col_types = FALSE) # load infant mortality data
+df.maternal_mortality_raw <- read_csv("Homework3/rawdata/Maternal mortality ratio.csv", show_col_types = FALSE) # load maternal mortality data
+```
+# list all column names before dropping uneeded ones
+```{r}
+names(df.life_expectancy_raw) # show column names for life expectancy
+names(df.infant_mortality_raw) # show column names for infant mortality
+names(df.maternal_mortality_raw) # show column names for maternal mortality
+```
+
+# keep only needed columns - country name, variable, region
+```{r}
+
+# life expectancy: variable = years
+df.life_expectancy_clean <- df.life_expectancy_raw |>
+  select(  # choose only specific columns
+    country = name, # rename "name" column to "country"
+    variable = years, # rename "years" column to "variable"
+    region = region # keep region column
+  )
+
+# infant mortality: variable = deaths/1000 live births 
+df.infant_mortality_clean <- df.infant_mortality_raw |>
+  select( # choose only specific columns
+    country = name, # rename "name" column to "country"
+    variable = `deaths/1`,  # select deaths/1 as numeric variable
+    region = ranking  # ranking column actually stores region, rename
+  )
+
+# maternal mortality: variable = deaths/100000 live births
+df.maternal_mortality_clean <- df.maternal_mortality_raw |>
+  select(
+    country = name,  # rename "name" column to "country"
+    variable = `deaths/100`, # select deaths/100 as numeric variable
+    region = ranking # ranking column actually stores region, rename
+  )
+
+```
+# don't need to clean column names as they were created and reassigned above
+
+# function to clean numeric values
+```{r}
+# function to clean numeric values following the diagram rules
+clean_numeric_value <- function(val2) { # function definition, passes vector of values as val2
+  val2 <- as.character(val2) # convert input to character
+  val2 <- trimws(val2) # leading/trailing spaces
+  val2 <- gsub("\\s+", "", val2) # remove any remaining internal whitespace
+  val2 <- gsub("\\[.*?\\]", "", val2) # remove bracket footnotes: [1], [note], etc
+  val2 <- stringi::stri_trans_general(val2, "Latin-ASCII") # normalize accents/symbols (if any weird ones appear)
+  val2 <- gsub("[,$']", "", val2) # remove commas, dollar signs, spaces, apostrophes
+  val2 <- gsub("(?i)k", "000", val2, perl = TRUE) # handle "k" as thousand
+  val2 <- gsub("[^0-9.\\-]", "", val2) # keep only digits, dot, minus
+  val2 <- suppressWarnings(as.numeric(val2)) # convert to numeric, bad ones become NA
+  return(val2) # return numeric vector
+}
+```
+
+# apply clean_numeric_value function to variable column of all tables
+```{r}
+df.life_expectancy_clean$variable <- clean_numeric_value(df.life_expectancy_clean$variable) # clean life expectancy function column
+df.infant_mortality_clean$variable <- clean_numeric_value(df.infant_mortality_clean$variable) # clean infant mortality function column
+df.maternal_mortality_clean$variable <- clean_numeric_value(df.maternal_mortality_clean$variable) # clean infant mortality function column
+```
+
+# function to format table
+```{r}
+# function definition, passes dataframe, identifier column, numeric columns, date columns, nominal categorical columns, and named list of ordinal columns
+format_table <- function(df, id_col = "country", numeric_cols = c("variable"), date_cols = character(0), nominal_cols = c("region"), ordinal_levels = list()) { 
+  # convert specified numeric columns to numeric
+  for (c in intersect(numeric_cols, names(df))) 
+    df[[c]] <- as.numeric(df[[c]]) 
+  # keep date columns as character to avoid automatic date inference
+  for (c in intersect(date_cols, names(df))) 
+    df[[c]] <- as.character(df[[c]]) 
+  # format identifier column by trimming spaces and first letter capital
+  if (id_col %in% names(df)) 
+    df[[id_col]] <- tools::toTitleCase(tolower(trimws(df[[id_col]])))
+  # convert nominal categorical columns to factors
+  for (c in intersect(nominal_cols, names(df))) 
+    df[[c]] <- factor(trimws(df[[c]])) 
+  # convert ordinal categorical columns to ordered factors using provided levels
+  for (c in names(ordinal_levels)) 
+    df[[c]] <- ordered(df[[c]], levels = ordinal_levels[[c]])
+  return(df) # return formatted dataframe
+}
+```
+
+# apply format_table function to all tables
+```{r}
+df.life_expectancy_clean <- format_table(df.life_expectancy_clean) # format life expectancy table
+df.infant_mortality_clean <- format_table(df.infant_mortality_clean) # format infant mortality table
+df.maternal_mortality_clean <- format_table(df.maternal_mortality_clean) # format maternal mortality table
+```
+
+# function to standardize country name
+```{r}
+standardize_country <- function(x) { # function definition, passes
+  x <- recode(x, # fix CIA comma-style names
+    "Korea, South" = "South Korea",
+    "Korea, North" = "North Korea",
+    "Congo, Democratic Republic of the" = "Democratic Republic of the Congo",
+    "Congo, Democratic Republic of" = "Democratic Republic of the Congo",
+    "Congo, Republic of the" = "Republic of the Congo",
+    "Turkey (Turkiye)" = "Turkey",
+    "Micronesia, Federated States of" = "Federated States of Micronesia",
+    "Gambia, the" = "The Gambia",
+    "Bahamas, the" = "The Bahamas",
+    .default = x #if a country name is not listed above, leave it unchanged
+  )
+  return(x) # return cleaned country names
+}  
+```
+
+# apply standardize_country to country column of all tables
+```{r}
+df.life_expectancy_clean <- df.life_expectancy_clean %>% # update life expectancy table
+  mutate(country = standardize_country(country))  # fix country name formatting
+
+df.infant_mortality_clean <- df.infant_mortality_clean %>% # update infant mortality table
+  mutate(country = standardize_country(country))  # fix country name formatting
+
+df.maternal_mortality_clean <- df.maternal_mortality_clean %>% # update maternal mortality table
+  mutate(country = standardize_country(country))  # fix country name formatting
+```
+
+# function to drop rows with any NA values
+```{r}
+drop_rows_with_na <- function(df) { # function definition, passes dataframe as df
+  df[complete.cases(df), ]
+}
+```
+
+# apply drop_rows_with_na to all tables
+```{r}
+df.life_expectancy_clean <- drop_rows_with_na(df.life_expectancy_clean) # remove rows with missing values from life expectancy table
+df.infant_mortality_clean <- drop_rows_with_na(df.infant_mortality_clean) # remove rows with missing values from infant mortality table
+df.maternal_mortality_clean <- drop_rows_with_na(df.maternal_mortality_clean) # remove rows with missing values from maternal mortality table
+```
+
+# reset row numbers
+```{r}
+rownames(df.life_expectancy_clean) <- NULL # life expectancy table
+rownames(df.infant_mortality_clean) <- NULL # infant mortality table
+rownames(df.maternal_mortality_clean) <- NULL # maternal mortality table
+```
+
+# save cleaned tables in CSV and RDS format
+```{r}
+write_csv(df.life_expectancy_clean, "Homework3/cleandata/life_expectancy_clean.csv") # save cleaned life expectancy table as csv
+saveRDS(df.life_expectancy_clean, "Homework3/cleandata/life_expectancy_clean.rds") # save cleaned life expectancy table as rds
+
+write_csv(df.infant_mortality_clean, "Homework3/cleandata/infant_mortality_clean.csv") # save cleaned infant mortality table as csv
+saveRDS(df.infant_mortality_clean, "Homework3/cleandata/infant_mortality_clean.rds") # save cleaned infant mortality table as rds
+
+write_csv(df.maternal_mortality_clean, "Homework3/cleandata/maternal_mortality_clean.csv") # save cleaned maternal mortality table as csv
+saveRDS(df.maternal_mortality_clean, "Homework3/cleandata/maternal_mortality_clean.rds") # save cleaned maternal mortality table as rds
+```
+
+# verify data types from RDS and CSV using str()
+```{r}
+str(readRDS("Homework3/cleandata/life_expectancy_clean.rds")) # verify life_expectancy_clean as rds
+str(read_csv("Homework3/cleandata/life_expectancy_clean.csv", show_col_types = FALSE)) # verify life_expectancy_clean as csv
+
+str(readRDS("Homework3/cleandata/infant_mortality_clean.rds")) # verify infant_mortality_clean as rds
+str(read_csv("Homework3/cleandata/infant_mortality_clean.csv", show_col_types = FALSE)) # verify infant_mortality_clean as csv
+
+str(readRDS("Homework3/cleandata/maternal_mortality_clean.rds")) # verify maternal_mortality_clean as rds
+str(read_csv("Homework3/cleandata/maternal_mortality_clean.csv", show_col_types = FALSE)) # verify maternal_mortality_clean as csv
+```
+
